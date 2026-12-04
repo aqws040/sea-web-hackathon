@@ -595,7 +595,7 @@ h2 .serif{font-weight:400;letter-spacing:-.025em}
      POST /solicitudes  -> { nombre, email, universidad, clubId, mensaje }
    ============================================================ */
 const CONFIG = {
-  API_URL: "",
+  API_URL: "https://2epzlttnh6.execute-api.eu-north-1.amazonaws.com",
   CONTACT_EMAIL: "hola@sea.example"
 };
 
@@ -1014,7 +1014,7 @@ const SAMPLE = {
     const words = setupFill(), moveNavPill = setupNavPill();
 
     const [clubs, eventos] = await Promise.all([getJSON("/clubs", SAMPLE.clubs), getJSON("/eventos", SAMPLE.eventos)]);
-    state.clubs = clubs; state.eventos = eventos;
+    const logos = Object.fromEntries(SAMPLE.clubs.map(c => [c.id, c])); state.clubs = clubs.map(c => ({ ...c, logo: c.logo || (logos[c.id] && logos[c.id].logo), logoBg: c.logoBg || (logos[c.id] && logos[c.id].logoBg), logoScale: c.logoScale || (logos[c.id] && logos[c.id].logoScale) })); state.eventos = eventos;
     renderTicker(); renderOrbits(); renderClubs(true); renderChips(); renderEventos(true); fillSelects();
     $("#q").addEventListener("input", e => { state.q = e.target.value; renderClubs(false); });
     $("#joinForm").addEventListener("submit", submit);
