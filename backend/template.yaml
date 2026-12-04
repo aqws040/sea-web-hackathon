@@ -41,15 +41,48 @@ Resources:
       CorsConfiguration:
         AllowOrigins: ["*"]
         AllowHeaders: ["content-type"]
-        AllowMethods: [GET, OPTIONS]
+        AllowMethods: [GET, POST, OPTIONS]
 
   ApiFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: src/
-      Handler: app.handler
+      Handler: index.handler
+      InlineCode: |
+        const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
+        const { DynamoDBDocumentClient, ScanCommand, PutCommand } = require("@aws-sdk/lib-dynamodb");
+        const crypto = require("crypto");
+        const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+        const PREFIX_BY_PATH = { "/clubs": "CLUB#", "/eventos": "EVENTO#" };
+        const json = (statusCode, body) => ({ statusCode, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+        exports.handler = async (event) => {
+          const method = event.requestContext && event.requestContext.http ? event.requestContext.http.method : "GET";
+          try {
+            if (event.rawPath === "/solicitudes" && method === "POST") {
+              let b = {};
+              try { b = JSON.parse(event.isBase64Encoded ? Buffer.from(event.body || "", "base64").toString() : (event.body || "{}")); } catch { return json(400, { message: "JSON no valido" }); }
+              const s = (v, n) => String(v || "").trim().slice(0, n);
+              const item = { nombre: s(b.nombre, 120), email: s(b.email, 200), universidad: s(b.universidad, 200), clubId: s(b.clubId, 60), mensaje: s(b.mensaje, 2000) };
+              if (!item.nombre || !EMAIL.test(item.email)) return json(400, { message: "Faltan nombre o email valido" });
+              const id = crypto.randomUUID();
+              await db.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item: { PK: "SOLICITUD#" + id, SK: "INFO", ...item, creada: new Date().toISOString() } }));
+              return json(201, { id });
+            }
+            const prefix = PREFIX_BY_PATH[event.rawPath];
+            if (!prefix) return json(404, { message: "Ruta no encontrada" });
+            const items = []; let ExclusiveStartKey;
+            do {
+              const page = await db.send(new ScanCommand({ TableName: process.env.TABLE_NAME, FilterExpression: "begins_with(PK, :p)", ExpressionAttributeValues: { ":p": prefix }, ExclusiveStartKey }));
+              items.push(...page.Items); ExclusiveStartKey = page.LastEvaluatedKey;
+            } while (ExclusiveStartKey);
+            const clean = items.map(({ PK, SK, ...rest }) => ({ id: PK.slice(prefix.length), ...rest }));
+            if (prefix === "EVENTO#") clean.sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+            else clean.sort((a, b) => String(a.nombre).localeCompare(String(b.nombre), "es"));
+            return json(200, clean);
+          } catch (error) { console.error(error); return json(500, { message: "Error en DynamoDB" }); }
+        };
       Policies:
-        - DynamoDBReadPolicy:
+        - DynamoDBCrudPolicy:
             TableName: !Ref SeaTable
       Environment:
         Variables:
@@ -67,6 +100,48 @@ Resources:
             ApiId: !Ref SeaApi
             Path: /eventos
             Method: GET
+        Solicitudes:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SeaApi
+            Path: /solicitudes
+            Method: POST
+
+  SeedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: index.handler
+      Timeout: 60
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref SeaTable
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref SeaTable
+      InlineCode: |
+        const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
+        const { DynamoDBDocumentClient, PutCommand, ScanCommand, DeleteCommand } = require("@aws-sdk/lib-dynamodb");
+        const https = require("https");
+        const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+        const ITEMS = [{"PK":"CLUB#cunef","SK":"INFO","siglas":"CUNEF","nombre":"Club de Emprendimiento CUNEF","universidad":"CUNEF Universidad","descripcion":"Finanzas y startups: del modelo de negocio a la primera ronda.","tags":["Finanzas","Startups"],"logoBg":"#FFFFFF","logoScale":0.84,"logoFit":"contain"},{"PK":"CLUB#uc3m","SK":"INFO","siglas":"UC3M","nombre":"Club de Emprendimiento UC3M","universidad":"Universidad Carlos III de Madrid","descripcion":"Pitch nights, mentorías y pre-incubación.","tags":["Startups","Tech"],"logoBg":"#FFFFFF","logoScale":0.82,"logoFit":"contain"},{"PK":"CLUB#upm","SK":"INFO","siglas":"UPM","nombre":"Club de Emprendimiento UPM","universidad":"Universidad Politécnica de Madrid","descripcion":"Prototipos, hardware y deep tech.","tags":["Deep tech","Hardware"],"logoBg":"#FFFFFF","logoScale":0.72,"logoFit":"contain"},{"PK":"CLUB#ucm","SK":"INFO","siglas":"UCM","nombre":"Club de Emprendimiento UCM","universidad":"Universidad Complutense de Madrid","descripcion":"Todas las facultades, un mismo equipo.","tags":["Multidisciplinar"],"logoBg":"#FFFFFF","logoScale":0.78,"logoFit":"contain"},{"PK":"CLUB#uam","SK":"INFO","siglas":"UAM","nombre":"Club de Emprendimiento UAM","universidad":"Universidad Autónoma de Madrid","descripcion":"Del laboratorio a usuarios reales.","tags":["Ciencia","Impacto"],"logoBg":"#FFFFFF","logoScale":0.8,"logoFit":"contain"},{"PK":"CLUB#urjc","SK":"INFO","siglas":"URJC","nombre":"Club de Emprendimiento URJC","universidad":"Universidad Rey Juan Carlos","descripcion":"Valida tu idea con retos reales.","tags":["Validación","Retos"],"logoBg":"#FFFFFF","logoScale":0.7,"logoFit":"contain"},{"PK":"CLUB#comillas","SK":"INFO","siglas":"ICADE","nombre":"Club de Emprendimiento Comillas","universidad":"Universidad Pontificia Comillas","descripcion":"Negocio, modelos y rondas.","tags":["Negocio"],"logoBg":"#FFFFFF","logoScale":0.86,"logoFit":"contain"},{"PK":"CLUB#ceu","SK":"INFO","siglas":"CEU","nombre":"Club de Emprendimiento CEU","universidad":"Universidad CEU San Pablo","descripcion":"Marca y marketing desde el día uno.","tags":["Marketing","Marca"],"logoBg":"#FFFFFF","logoScale":0.88,"logoFit":"contain"},{"PK":"CLUB#ufv","SK":"INFO","siglas":"UFV","nombre":"Club de Emprendimiento UFV","universidad":"Universidad Francisco de Vitoria","descripcion":"Proyectos con propósito social.","tags":["Social","Hackathon"],"logoBg":"#FFFFFF","logoScale":0.84,"logoFit":"contain"},{"PK":"EVENTO#e1","SK":"INFO","titulo":"Pitch night de invierno","clubId":"uc3m","fecha":"2026-12-11T18:30","lugar":"Campus de Getafe, UC3M","enlace":""},{"PK":"EVENTO#e2","SK":"INFO","titulo":"Valida tu idea en 48 horas","clubId":"upm","fecha":"2026-12-17T17:00","lugar":"Campus de Moncloa, UPM","enlace":""},{"PK":"EVENTO#e3","SK":"INFO","titulo":"Desayuno con fundadores","clubId":"cunef","fecha":"2027-01-21T09:30","lugar":"CUNEF Universidad","enlace":""},{"PK":"EVENTO#e4","SK":"INFO","titulo":"Hackathon entre clubs","clubId":"sea","fecha":"2027-02-05T10:00","lugar":"Madrid · sede por confirmar","enlace":""},{"PK":"EVENTO#e5","SK":"INFO","titulo":"Tus primeras rondas","clubId":"comillas","fecha":"2027-02-18T18:00","lugar":"Campus de Alberto Aguilera","enlace":""},{"PK":"EVENTO#e6","SK":"INFO","titulo":"Demo Day SEA","clubId":"sea","fecha":"2027-03-04T17:00","lugar":"Madrid · sede por confirmar","enlace":""}];
+        const respond = (event, context, status) => new Promise((res) => {
+          const body = JSON.stringify({ Status: status, Reason: "ver logs " + context.logStreamName, PhysicalResourceId: "seed-datos", StackId: event.StackId, RequestId: event.RequestId, LogicalResourceId: event.LogicalResourceId });
+          const u = new URL(event.ResponseURL);
+          const req = https.request({ hostname: u.hostname, path: u.pathname + u.search, method: "PUT", headers: { "content-type": "", "content-length": Buffer.byteLength(body) } }, () => res());
+          req.on("error", () => res()); req.write(body); req.end();
+        });
+        exports.handler = async (event, context) => {
+          let status = "SUCCESS";
+          try { if (event.RequestType !== "Delete") { const keep = new Set(ITEMS.map(i => i.PK)); const old = await db.send(new ScanCommand({ TableName: process.env.TABLE_NAME, ProjectionExpression: "PK, SK" })); for (const k of old.Items || []) if (!String(k.PK).startsWith("SOLICITUD#") && !keep.has(k.PK)) await db.send(new DeleteCommand({ TableName: process.env.TABLE_NAME, Key: { PK: k.PK, SK: k.SK } })); } if (event.RequestType !== "Delete") for (const Item of ITEMS) await db.send(new PutCommand({ TableName: process.env.TABLE_NAME, Item })); }
+          catch (e) { console.error(e); status = "FAILED"; }
+          await respond(event, context, status);
+        };
+
+  SeedDatos:
+    Type: Custom::SeedDatos
+    Properties:
+      ServiceToken: !GetAtt SeedFunction.Arn
+      Version: "2"
 
   WebBucket:
     Type: AWS::S3::Bucket
